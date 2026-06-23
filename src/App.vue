@@ -12,6 +12,10 @@ import {getTileUrl, hasTiles} from './utils/tileIndex';
 // 添加环境变量的引用
 const mode = import.meta.env.VITE_MODE;
 
+function hasWebViewBridge(name) {
+  return mode === 'single' && Boolean(globalThis.chrome?.webview?.hostObjects?.[name]);
+}
+
 // 当前地图相关变量
 const currentMapName = ref('Teyvat');
 const currentMapConfig = computed(() => MAPS[currentMapName.value]);
@@ -26,7 +30,7 @@ const polylines = ref([]);
 const selectedPolylineIndex = ref(0);
 const MAX_HISTORY = 50;
 const columns = computed(() => {
-  if (mode === 'single') {
+  if (hasWebViewBridge('mapEditorWebBridge')) {
     return [{title: '', dataIndex: 'play', slotName: 'play'}, ...columnsBase];
   }
   return columnsBase;
@@ -45,6 +49,9 @@ const showAddPointModal = ref(false);
 const newPointName = ref('');
 const selectedPointIndex = ref(-1);
 const highlightMarker = ref(null);
+const OVERLAP_POINT_MESSAGE_INTERVAL = 8000;
+let lastOverlapPointMessageAt = 0;
+const distanceMeasureStartPoint = ref(null);
 
 // 文件访问相关变量
 const currentPath = ref('');
@@ -256,7 +263,13 @@ async function initMap() {
     pathOptions: {
       color: 'red',
       weight: 3
-    }
+    },
+    // 重叠点是有效路径；吸附会使被拖动的顶点粘回未移动的重叠点。
+    snappable: false,
+    // 重叠线段的中间辅助点会覆盖真实顶点，拖动时会被误当作新增点。
+    hideMiddleMarkers: true,
+    // 重叠顶点无法由鼠标命中区分，需通过表格选中后拖动红色标记。
+    moveVertexValidation: canMoveMapVertex
   });
 
   map.value.on('pm:create', (e) => {
@@ -290,7 +303,7 @@ async function switchMap(mapName) {
 }
 
 function changeBgiMapSettingsName(mapName) {
-  if (mode !== 'single') {
+  if (!hasWebViewBridge('mapEditorWebBridge')) {
     return;
   }
   try {
@@ -309,9 +322,22 @@ function removeHighlightMarker() {
   }
 }
 
+function refreshEditMarkers(polyline) {
+  if (polyline.layer.pm?.enabled() && typeof polyline.layer.pm._initMarkers === 'function') {
+    // Geoman 编辑顶点是独立辅助图层，外部 setLatLngs 后需要重新生成。
+    polyline.layer.pm._initMarkers();
+  }
+}
+
 function handleMapPointChange(e) {
   removeHighlightMarker();
   updatePolyline(e.target);
+}
+
+function canMoveMapVertex({layer, marker}) {
+  const markerLatLng = marker.getLatLng();
+  const overlappingCount = layer.getLatLngs().filter(latlng => latlng.equals(markerLatLng)).length;
+  return overlappingCount < 2;
 }
 
 // 添加点位，支持插入到锁定行位置
@@ -739,14 +765,14 @@ function closeFileSelectModal() {
 }
 
 // 通过 fileAccessBridge 保存路线
-async function saveToFileAccessBridge(data, fileName) {
+async function saveToFileAccessBridge(data, fileName, polyline = polylines.value[selectedPolylineIndex.value]) {
   try {
     const fileAccessBridge = chrome.webview.hostObjects.fileAccessBridge;
     const json = JSONStringifyOrdered(data, 2);
     const safeFileName = fileName.replace(/[<>:"/\\|?*]/g, '_') + '.json';
 
     // 首先检查是否存在原始存储路径
-    const currentPolyline = polylines.value[selectedPolylineIndex.value];
+    const currentPolyline = polyline;
     let savePath = '';
 
     // 如果路线有记录的存储路径，保留原路径的目录，但使用新的文件名
@@ -789,7 +815,7 @@ async function saveToFileAccessBridge(data, fileName) {
 
 // 支持 fileAccessBridge
 function importPositions() {
-  if (mode === 'single') {
+  if (hasWebViewBridge('fileAccessBridge')) {
     // 使用 fileAccessBridge 导入
     importFromFileAccessBridge();
   } else {
@@ -832,9 +858,11 @@ function updatePolyline(layer) {
       });
     } else {
       // 如果长度发生变化，进行匹配更新
+      const unmatchedPositions = [...currentPositions];
       const updatedPositions = newLatLngs.map((latlng, idx) => {
         const gamePos = coordinateConverter.value.main1024ToGame(latlng.lng, latlng.lat);
-        const existingPosition = currentPositions.find(pos => pos.x === gamePos.x && pos.y === gamePos.y);
+        const existingIndex = unmatchedPositions.findIndex(pos => pos.x === gamePos.x && pos.y === gamePos.y);
+        const existingPosition = existingIndex === -1 ? null : unmatchedPositions.splice(existingIndex, 1)[0];
         
         // 如果找到匹配的原有点位，保留其所有属性
         if (existingPosition) {
@@ -875,8 +903,7 @@ function removeAuthor(index) {
   }
 }
 
-function exportPositions(index) {
-  const polyline = polylines.value[index];
+function loadExportMetadata(polyline) {
   // 检查 polyline.info 是否存在
   const info = polyline.info || {};
   
@@ -894,9 +921,42 @@ function exportPositions(index) {
   
   exportVersion.value = info.version || '';
   exportDescription.value = info.description || '';
+}
+
+function exportPositions(index) {
+  const polyline = polylines.value[index];
+  loadExportMetadata(polyline);
   showExportModal.value = true;
   selectedPolylineIndex.value = index;
 }
+
+async function quickExportPositions() {
+  if (polylines.value.length === 0) {
+    Message.warning('没有可导出的路线');
+    return;
+  }
+
+  for (const polyline of polylines.value) {
+    const data = buildRouteData(polyline, polyline.positions, {
+      last_modified_time: Date.now()
+    });
+
+    if (hasWebViewBridge('fileAccessBridge')) {
+      await saveToFileAccessBridge(data, polyline.name, polyline);
+      continue;
+    }
+
+    const json = JSONStringifyOrdered(data, 2);
+    const blob = new Blob([json], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${polyline.name}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+}
+
 function deepMerge(target, source) {
   // 辅助函数：判断是否为纯对象（通过 {} 或 new Object 创建）
   const isPlainObject = (obj) => {
@@ -928,6 +988,33 @@ function deepMerge(target, source) {
   }
   return target;
 }
+
+function buildRouteData(polyline, positions = polyline.positions, infoOverrides = {}) {
+  const baseData = polyline.oldFileData
+      ? JSON.parse(JSON.stringify(polyline.oldFileData))
+      : {};
+  const data = {
+    info: {
+      ...(polyline.info || {}),
+      name: polyline.name,
+      type: "collect",
+      map_name: currentMapName.value,
+      bgi_version: import.meta.env.VITE_BGI_VERSION,
+      tags: polyline.tags || [],
+      enable_monster_loot_split: !!polyline.enable_monster_loot_split,
+      map_match_method: polyline.map_match_method ?? polyline.info?.map_match_method ?? '',
+      ...infoOverrides
+    },
+    positions
+  };
+  const mergedData = deepMerge(baseData, data);
+  // 保留原始文件的 bgi_version，不覆盖。
+  if (polyline.oldFileData?.info?.bgi_version) {
+    mergedData.info.bgi_version = polyline.oldFileData.info.bgi_version;
+  }
+  return mergedData;
+}
+
 function handleExport() {
   const polyline = polylines.value[selectedPolylineIndex.value];
   
@@ -975,33 +1062,16 @@ function handleExport() {
     }
   }
 
-  let data = {
-    info: {
-      name: polyline.name,
-      type: "collect",
-      authors: validAuthors, // 使用新格式
-      version: exportVersion.value, // 使用用户输入的版本信息
-      description: exportDescription.value, // 添加描述信息
-      map_name: currentMapName.value, // 添加地图名字
-      bgi_version: import.meta.env.VITE_BGI_VERSION // 添加BGI版本信息
-      , tags: polyline.tags || []
-      , last_modified_time: Date.now() //导出时间
-      , enable_monster_loot_split: !!polyline.enable_monster_loot_split //区分怪物拾取
-      , map_match_method: polyline.map_match_method || '' //地图匹配方法
-
-    },
-    positions: polyline.positions.map(pos => ({
+  const data = buildRouteData(polyline, polyline.positions.map(pos => ({
       ...pos,
       x: Math.round(pos.x * 10000) / 10000,
       y: Math.round(pos.y * 10000) / 10000
-    }))
-  };
-  // 保留原始文件的 bgi_version，不覆盖
-  if (polyline.oldFileData?.info?.bgi_version) {
-    data.info.bgi_version = polyline.oldFileData.info.bgi_version;
-  }
-  //合并data 保留自定义属等，不能在编辑器中编辑的数据  oldFileData
-  data=deepMerge(polyline.oldFileData || {},data);
+    })), {
+    authors: validAuthors, // 使用新格式
+    version: exportVersion.value, // 使用用户输入的版本信息
+    description: exportDescription.value, // 添加描述信息
+    last_modified_time: Date.now() //导出时间
+  });
   
   // 更新当前路径的info信息，保持数据同步
   if (!polyline.info) {
@@ -1011,7 +1081,7 @@ function handleExport() {
   polyline.info.description = exportDescription.value;
   polyline.info.authors = validAuthors;
   
-  if (mode === 'single') {
+  if (hasWebViewBridge('fileAccessBridge')) {
     // 使用 fileAccessBridge 保存
     saveToFileAccessBridge(data, polyline.name);
   } else {
@@ -1101,42 +1171,31 @@ function restoreFromHistory(pointer) {
     return L.latLng(main1024Pos.y, main1024Pos.x);
   });
   polyline.layer.setLatLngs(latlngs);
+  refreshEditMarkers(polyline);
+  removeHighlightMarker();
   selectedPointIndex.value = -1;
   nextTick(() => { isRestoring = false; });
 }
 
-function runFromPoint(rowIndex) {
+async function runFromPoint(rowIndex) {
+  if (!hasWebViewBridge('mapEditorWebBridge')) {
+    Message.warning('当前环境不支持直接运行路线');
+    return;
+  }
+
   const polyline = polylines.value[selectedPolylineIndex.value];
   if (!polyline) return;
-  const info = polyline.info || {};
-  let data = {
-    info: {
-      name: polyline.name,
-      type: info.type || "collect",
-      authors: info.authors || [],
-      version: info.version || '1.0',
-      description: info.description || '',
-      map_name: currentMapName.value,
-      bgi_version: import.meta.env.VITE_BGI_VERSION,
-      tags: polyline.tags || [],
-      last_modified_time: Date.now(),
-      enable_monster_loot_split: !!polyline.enable_monster_loot_split,
-      map_match_method: polyline.map_match_method || ''
-    },
-    positions: polyline.positions.slice(rowIndex).map(pos => ({
+  const data = buildRouteData(polyline, polyline.positions.slice(rowIndex).map(pos => ({
       ...pos,
       x: Math.round(pos.x * 10000) / 10000,
       y: Math.round(pos.y * 10000) / 10000
-    }))
-  };
-  if (polyline.oldFileData?.info?.bgi_version) {
-    data.info.bgi_version = polyline.oldFileData.info.bgi_version;
-  }
-  data = deepMerge(polyline.oldFileData || {}, data);
+    })), {
+    last_modified_time: Date.now()
+  });
   try {
-    const fileAccessBridge = chrome.webview.hostObjects.mapEditorWebBridge;
-    fileAccessBridge.RunPathing(JSONStringifyOrdered(data, 2));
-    Message.success(`已从第 ${rowIndex + 1} 个点位开始运行`);
+    const mapEditorWebBridge = chrome.webview.hostObjects.mapEditorWebBridge;
+    await mapEditorWebBridge.RunPathing(JSONStringifyOrdered(data, 2));
+    Message.success(`已完成从第 ${rowIndex + 1} 个点位开始的运行`);
   } catch (error) {
     console.error('运行路线失败:', error);
     Message.error('运行路线失败: ' + error.message);
@@ -1193,6 +1252,7 @@ function updateMapFromTable(polylineIndex, positionIndex) {
   const latlngs = polyline.layer.getLatLngs();
   latlngs[positionIndex] = L.latLng(main1024Pos.y, main1024Pos.x);
   polyline.layer.setLatLngs(latlngs);
+  refreshEditMarkers(polyline);
 }
 
 function updatePosition(polylineIndex, positionIndex, key, value) {
@@ -1260,6 +1320,7 @@ function handleChange(newData) {
     return L.latLng(main1024Pos.y, main1024Pos.x);
   });
   polyline.layer.setLatLngs(latlngs);
+  refreshEditMarkers(polyline);
 
   // 如果之前有选中的点位，在新数据中通过坐标重新找到它并重新应用选中状态
   if (selectedPoint) {
@@ -1349,6 +1410,7 @@ const updateMapFromPolyLine = (polyline) => {
     return L.latLng(main1024Pos.y, main1024Pos.x);
   });
   polyline.layer.setLatLngs(latlngs);
+  refreshEditMarkers(polyline);
 }
 
 function openAddPointModal() {
@@ -1434,6 +1496,53 @@ function handleAddPointFromModal() {
   showAddPointModal.value = false;
 }
 
+function getPointIndex(polyline, record) {
+  return polyline.positions.findIndex(pos => pos === record);
+}
+
+function getPointDistance(pointA, pointB) {
+  return Math.sqrt((pointB.x - pointA.x) ** 2 + (pointB.y - pointA.y) ** 2);
+}
+
+function buildDistanceMeasurePoint(record, routeIndex = selectedPolylineIndex.value) {
+  const polyline = polylines.value[routeIndex];
+  const pointIndex = getPointIndex(polyline, record);
+  return {
+    routeIndex,
+    routeName: polyline.name || `路径${routeIndex + 1}`,
+    pointIndex,
+    id: record.id ?? pointIndex + 1,
+    x: Number(record.x),
+    y: Number(record.y)
+  };
+}
+
+function handleDistanceMeasureClick(record, routeIndex = selectedPolylineIndex.value) {
+  const currentPoint = buildDistanceMeasurePoint(record, routeIndex);
+  if (!Number.isFinite(currentPoint.x) || !Number.isFinite(currentPoint.y)) {
+    Message.warning('点位坐标无效，无法测距');
+    return;
+  }
+
+  const startPoint = distanceMeasureStartPoint.value;
+  if (!startPoint) {
+    distanceMeasureStartPoint.value = currentPoint;
+    Message.info(`测距起点：${currentPoint.routeName} #${currentPoint.id}，继续按住 Ctrl 点击第二个点位`);
+    return;
+  }
+
+  const distance = getPointDistance(startPoint, currentPoint);
+  distanceMeasureStartPoint.value = null;
+  Message.info(`${startPoint.routeName} #${startPoint.id} 到 ${currentPoint.routeName} #${currentPoint.id} 的直线距离：${distance.toFixed(2)}`);
+}
+
+function handlePointRowClick(record, event) {
+  selectPoint(record);
+  if (event?.ctrlKey || event?.metaKey) {
+    handleDistanceMeasureClick(record);
+  }
+}
+
 function selectPoint(record) {
   // 清除之前的高亮标记
   if (highlightMarker.value) {
@@ -1443,15 +1552,26 @@ function selectPoint(record) {
 
   // 更新 selectedPointIndex - 从 positions 数组中找到对应的索引
   const polyline = polylines.value[selectedPolylineIndex.value];
-  const actualIndex = polyline.positions.findIndex(pos => pos === record);
+  const actualIndex = getPointIndex(polyline, record);
   
   selectedPointIndex.value = actualIndex;
+  if (polyline.positions.some(pos => pos !== record && pos.x === record.x && pos.y === record.y)) {
+    const now = Date.now();
+    if (now - lastOverlapPointMessageAt > OVERLAP_POINT_MESSAGE_INTERVAL) {
+      Message.info('此处存在重叠点，请拖动地图上的红色标记移动当前点位');
+      lastOverlapPointMessageAt = now;
+    }
+  }
 
   // 高亮选中的点
   const main1024Pos = coordinateConverter.value.gameToMain1024(record.x, record.y);
 
   // 创建新的高亮标记
   highlightMarker.value = L.marker([main1024Pos.y, main1024Pos.x], {
+    draggable: true,
+    pmIgnore: true,
+    zIndexOffset: 1000,
+    title: '拖动当前选中的点位',
     icon: L.divIcon({
       className: 'highlight-marker',
       html: '<div style="background-color: #ff3333; width: 12px; height: 12px; border-radius: 50%; border: 2px solid white;"></div>',
@@ -1459,6 +1579,18 @@ function selectPoint(record) {
       iconAnchor: [8, 8]
     })
   }).addTo(map.value);
+  highlightMarker.value.on('dragend', (e) => {
+    const polylineIndex = polylines.value.findIndex(item => item === polyline);
+    const pointIndex = polyline.positions.findIndex(pos => pos === record);
+    if (polylineIndex === -1 || pointIndex === -1 || selectedPolylineIndex.value !== polylineIndex) return;
+
+    const latlng = e.target.getLatLng();
+    const gamePos = coordinateConverter.value.main1024ToGame(latlng.lng, latlng.lat);
+    record.x = gamePos.x;
+    record.y = gamePos.y;
+    selectedPointIndex.value = pointIndex;
+    updateMapFromTable(polylineIndex, pointIndex);
+  });
 
   // 将地图视图居中到选中的点
   const meta = currentMapConfig.value.meta;
@@ -1503,7 +1635,7 @@ const actionChange = (record) => {
   if (Array.isArray(record.action)) {
     record.action = record.action[record.action.length - 1];
   }
-  if (record.action === "combat_script") {
+  if (record.action === "combat_script" || record.action === "force_tp") {
     record.action_params = (combatScriptData.value.find(item => item.def) || {}).value;
   } else {
     record.action_params = "";
@@ -1570,20 +1702,49 @@ const defaultPointExtParams = {
     type: ["unrecognized"],
     handling_mode: "previousDetectedPoint",
     arrival_time: 0
-  }, description: "", monster_tag: ""
+  }, description: "", monster_tag: "", auto_fight: {
+    strategy_name: "",
+    timeout: null
+  }
 };
 
-const pointExtParams = ref(Object.assign({}, defaultPointExtParams));
+const createDefaultPointExtParams = () => JSON.parse(JSON.stringify(defaultPointExtParams));
+const normalizePointExtParams = (params) => {
+  const safeParams = params || {};
+  return {
+    ...createDefaultPointExtParams(),
+    ...safeParams,
+    misidentification: {
+      ...createDefaultPointExtParams().misidentification,
+      ...(safeParams.misidentification || {})
+    },
+    auto_fight: {
+      ...createDefaultPointExtParams().auto_fight,
+      ...(safeParams.auto_fight || {})
+    }
+  };
+};
+const cleanPointExtParams = (params) => {
+  const result = JSON.parse(JSON.stringify(params));
+  if (!result.auto_fight?.strategy_name && (result.auto_fight?.timeout === null || result.auto_fight?.timeout === undefined)) {
+    delete result.auto_fight;
+  }
+  return result;
+};
+
+const pointExtParams = ref(createDefaultPointExtParams());
 const showPointExtConfig = ref(false);
+const pointExtRecordAction = ref("");
 let curPointRecord;
 const editPointExtParams = (record, rowIndex) => {
-  pointExtParams.value = record.point_ext_params || Object.assign({}, JSON.parse(JSON.stringify(defaultPointExtParams)));
+  pointExtParams.value = normalizePointExtParams(record.point_ext_params);
+  pointExtRecordAction.value = record.action || "";
   showPointExtConfig.value = true;
   curPointRecord = record;
 }
 const savePointExtParams = () => {
   if (curPointRecord) {
-    curPointRecord.point_ext_params = JSON.parse(JSON.stringify(pointExtParams.value));
+    curPointRecord.point_ext_params = cleanPointExtParams(pointExtParams.value);
   }
 
 }
@@ -1747,6 +1908,7 @@ function formatNumber(num) {
                 </a-option>
               </a-select>
               <a-button @click="importPositions" type="primary" size="small">导入路径</a-button>
+              <a-button @click="quickExportPositions" type="primary" size="small">一键导出</a-button>
             </a-space>
           </template>
           <a-list :data="polylines" :bordered="false">
@@ -1774,7 +1936,7 @@ function formatNumber(num) {
               :pagination="false"
               :draggable="{ type: 'handle', width: 40 }"
               @change="handleChange"
-              @row-click="selectPoint"
+              @row-click="handlePointRowClick"
               :row-class="setPositionRowClass"
           >
             <template #drag-handle-icon>
@@ -1836,7 +1998,8 @@ function formatNumber(num) {
                        placeholder="录入需要设置的时间 HH:MM" strict/>
               <a-input allow-clear v-if="record.action==='linnea_mining'" v-model="record.action_params"
                        placeholder="射箭次数,旋转寻矿次数 默认1,5" strict/>
-              <a-auto-complete allow-clear :data="combatScriptData" v-if="record.action==='combat_script'"
+              <a-auto-complete allow-clear :data="combatScriptData"
+                               v-if="record.action==='combat_script' || record.action==='force_tp'"
                                v-model="record.action_params" placeholder="录入或清空后选择策略" strict/>
 
             </template>
@@ -1924,6 +2087,22 @@ function formatNumber(num) {
           </a-form-item>
         </a-col>
 
+      </a-row>
+      <a-row :gutter="24" v-if="pointExtRecordAction === 'fight'">
+        <a-col :span="24">
+          <a-form-item label="战斗策略覆盖：" size="mini"
+                       tooltip="仅对当前 fight 点位生效。策略名填写 User\\AutoFight 下不带 .txt 后缀的相对路径，例如：利亚姆专用 或 群友分享\\万能战斗策略（萌新推荐）。">
+            <a-input v-model="pointExtParams.auto_fight.strategy_name" allow-clear
+                     placeholder="留空则使用当前自动战斗配置"/>
+          </a-form-item>
+        </a-col>
+        <a-col :span="24">
+          <a-form-item label="战斗超时：" size="mini"
+                       tooltip="仅对当前 fight 点位生效，单位秒。留空则沿用 action_params 数字超时或当前自动战斗配置。">
+            <a-input-number v-model="pointExtParams.auto_fight.timeout" placeholder="留空不覆盖"
+                            :min="1" allow-clear/>
+          </a-form-item>
+        </a-col>
       </a-row>
       <a-row :gutter="24">
         <a-col :span="24">
@@ -2354,4 +2533,3 @@ const columnsBase = [
   padding: 8px 8px !important;
 }
 </style>
-
