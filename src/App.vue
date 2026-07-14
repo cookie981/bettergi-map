@@ -1712,9 +1712,7 @@ const defaultPointExtParams = {
     arrival_time: 0
   }, description: "", monster_tag: "", auto_fight: {
     reward_type: "",
-    mora_values: [],
-    strategy_name: "",
-    timeout: null
+    mora_values: []
   }
 };
 
@@ -2162,20 +2160,6 @@ function formatNumber(num) {
                       placeholder="全部摩拉数值" style="width: 180px">
               <a-option v-for="value in moraRewardValues" :key="value" :value="value">{{ value }}</a-option>
             </a-select>
-          </a-form-item>
-        </a-col>
-        <a-col :span="24">
-          <a-form-item label="战斗策略覆盖：" size="mini"
-                       tooltip="仅对当前 fight 点位生效。策略名填写 User\\AutoFight 下不带 .txt 后缀的相对路径，例如：利亚姆专用 或 群友分享\\万能战斗策略（萌新推荐）。">
-            <a-input v-model="pointExtParams.auto_fight.strategy_name" allow-clear
-                     placeholder="留空则使用当前自动战斗配置"/>
-          </a-form-item>
-        </a-col>
-        <a-col :span="24">
-          <a-form-item label="战斗超时：" size="mini"
-                       tooltip="仅对当前 fight 点位生效，单位秒。留空则沿用 action_params 数字超时或当前自动战斗配置。">
-            <a-input-number v-model="pointExtParams.auto_fight.timeout" placeholder="留空不覆盖"
-                            :min="1" allow-clear/>
           </a-form-item>
         </a-col>
       </a-row>
