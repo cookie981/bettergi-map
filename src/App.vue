@@ -1711,29 +1711,33 @@ const defaultPointExtParams = {
     handling_mode: "previousDetectedPoint",
     arrival_time: 0
   }, description: "", monster_tag: "", auto_fight: {
+    reward_type: "",
+    mora_values: [],
     strategy_name: "",
     timeout: null
   }
 };
 
+const moraRewardValues = [200, 400, 600, 1200, 3000];
 const createDefaultPointExtParams = () => JSON.parse(JSON.stringify(defaultPointExtParams));
 const normalizePointExtParams = (params) => {
-  const safeParams = params || {};
+  const safeParams = JSON.parse(JSON.stringify(params || {}));
+  const defaults = createDefaultPointExtParams();
   return {
-    ...createDefaultPointExtParams(),
+    ...defaults,
     ...safeParams,
     misidentification: {
-      ...createDefaultPointExtParams().misidentification,
+      ...defaults.misidentification,
       ...(safeParams.misidentification || {})
     },
     auto_fight: {
-      ...createDefaultPointExtParams().auto_fight,
+      ...defaults.auto_fight,
       ...(safeParams.auto_fight || {})
     }
   };
 };
 const cleanPointExtParams = (params) => {
-  const result = JSON.parse(JSON.stringify(params));
+  const result = JSON.parse(JSON.stringify(params || {}));
 
   if (!result.description?.trim()) {
     delete result.description;
@@ -1764,6 +1768,9 @@ const cleanPointExtParams = (params) => {
 
   const autoFight = result.auto_fight;
   if (autoFight) {
+    if (autoFight.reward_type !== "mora") {
+      delete autoFight.mora_values;
+    }
     for (const [key, value] of Object.entries(autoFight)) {
       if (value === null || value === undefined || (typeof value === "string" && !value.trim())
           || (Array.isArray(value) && value.length === 0)) {
@@ -2127,7 +2134,7 @@ function formatNumber(num) {
     <a-form size="mini">
       <a-row :gutter="24">
         <a-col :span="24">
-          <a-form-item label="怪物标签：" size="mini"
+          <a-form-item label="怪物标签：" size="mini" label-col-flex="120px"
                        tooltip="为此点位打上标签，后续可能根据怪物种类决定是否拾取设置等逻辑。">
             <a-select v-model="pointExtParams.monster_tag" allow-clear>
               <a-option value="normal">小怪</a-option>
@@ -2139,6 +2146,24 @@ function formatNumber(num) {
 
       </a-row>
       <a-row :gutter="24" v-if="pointExtRecordAction === 'fight'">
+        <a-col :span="12">
+          <a-form-item label="战斗结束检测：" size="mini" label-col-flex="120px"
+                       tooltip="识别战斗奖励后结束当前战斗。经验模式支持57、58、60、120、180经验值。">
+            <a-select v-model="pointExtParams.auto_fight.reward_type" allow-clear placeholder="不启用">
+              <a-option value="experience">经验值</a-option>
+              <a-option value="mora">摩拉</a-option>
+            </a-select>
+          </a-form-item>
+        </a-col>
+        <a-col :span="12" v-if="pointExtParams.auto_fight.reward_type === 'mora'">
+          <a-form-item label="摩拉数值：" size="mini"
+                       tooltip="留空表示检测全部已支持的摩拉数值。">
+            <a-select v-model="pointExtParams.auto_fight.mora_values" allow-clear multiple
+                      placeholder="全部摩拉数值" style="width: 180px">
+              <a-option v-for="value in moraRewardValues" :key="value" :value="value">{{ value }}</a-option>
+            </a-select>
+          </a-form-item>
+        </a-col>
         <a-col :span="24">
           <a-form-item label="战斗策略覆盖：" size="mini"
                        tooltip="仅对当前 fight 点位生效。策略名填写 User\\AutoFight 下不带 .txt 后缀的相对路径，例如：利亚姆专用 或 群友分享\\万能战斗策略（萌新推荐）。">
