@@ -1734,8 +1734,45 @@ const normalizePointExtParams = (params) => {
 };
 const cleanPointExtParams = (params) => {
   const result = JSON.parse(JSON.stringify(params));
-  if (!result.auto_fight?.strategy_name && (result.auto_fight?.timeout === null || result.auto_fight?.timeout === undefined)) {
-    delete result.auto_fight;
+
+  if (!result.description?.trim()) {
+    delete result.description;
+  }
+  if (!result.monster_tag) {
+    delete result.monster_tag;
+  }
+
+  const misidentification = result.misidentification;
+  if (misidentification) {
+    const isDefaultType = Array.isArray(misidentification.type)
+        && misidentification.type.length === 1
+        && misidentification.type[0] === defaultPointExtParams.misidentification.type[0];
+    if (!misidentification.type?.length || isDefaultType) {
+      delete misidentification.type;
+    }
+    if (misidentification.handling_mode !== "scheduledArrival" || !misidentification.arrival_time) {
+      delete misidentification.arrival_time;
+    }
+    if (!misidentification.handling_mode
+        || misidentification.handling_mode === defaultPointExtParams.misidentification.handling_mode) {
+      delete misidentification.handling_mode;
+    }
+    if (Object.keys(misidentification).length === 0) {
+      delete result.misidentification;
+    }
+  }
+
+  const autoFight = result.auto_fight;
+  if (autoFight) {
+    for (const [key, value] of Object.entries(autoFight)) {
+      if (value === null || value === undefined || (typeof value === "string" && !value.trim())
+          || (Array.isArray(value) && value.length === 0)) {
+        delete autoFight[key];
+      }
+    }
+    if (Object.keys(autoFight).length === 0) {
+      delete result.auto_fight;
+    }
   }
   return result;
 };
@@ -1752,7 +1789,12 @@ const editPointExtParams = (record, rowIndex) => {
 }
 const savePointExtParams = () => {
   if (curPointRecord) {
-    curPointRecord.point_ext_params = cleanPointExtParams(pointExtParams.value);
+    const cleanedParams = cleanPointExtParams(pointExtParams.value);
+    if (Object.keys(cleanedParams).length > 0) {
+      curPointRecord.point_ext_params = cleanedParams;
+    } else {
+      delete curPointRecord.point_ext_params;
+    }
   }
 
 }
