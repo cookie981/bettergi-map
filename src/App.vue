@@ -2056,8 +2056,9 @@ function formatNumber(num) {
               <a-input allow-clear v-if="record.action==='linnea_mining'" v-model="record.action_params"
                        placeholder="射箭次数,旋转寻矿次数 默认1,5" strict/>
               <a-auto-complete allow-clear :data="combatScriptData"
-                               v-if="record.action==='combat_script' || record.action==='force_tp'"
-                               v-model="record.action_params" placeholder="录入或清空后选择策略" strict/>
+                               v-if="record.action==='combat_script' || record.action==='force_tp' || record.action==='fight'"
+                               v-model="record.action_params" placeholder="录入或清空后选择策略"
+                               strict/>
 
             </template>
             <template #type="{ record }">
@@ -2173,7 +2174,7 @@ function formatNumber(num) {
         </a-col>
         <a-col :span="24">
           <a-form-item label="战斗超时：" size="mini"
-                       tooltip="仅对当前 fight 点位生效，单位秒。留空则沿用 action_params 数字超时或当前自动战斗配置。">
+                       tooltip="仅对当前 fight 点位生效，单位秒。">
             <a-input-number v-model="pointExtParams.auto_fight.timeout" placeholder="留空不覆盖"
                             :min="1" allow-clear/>
           </a-form-item>
