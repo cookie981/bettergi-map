@@ -145,7 +145,19 @@ function JSONStringifyOrdered(obj, space)
 {
     const allKeys = new Set();
     JSON.stringify(obj, (key, value) => (allKeys.add(key), value));
-    return JSON.stringify(obj, Array.from(allKeys).sort(), space);
+    const orderedKeys = Array.from(allKeys).sort();
+    const rewardTypeIndex = orderedKeys.indexOf('reward_type');
+    const moraValuesIndex = orderedKeys.indexOf('mora_values');
+    if (rewardTypeIndex > moraValuesIndex && moraValuesIndex !== -1) {
+        orderedKeys.splice(rewardTypeIndex, 1);
+        orderedKeys.splice(moraValuesIndex, 0, 'reward_type');
+    }
+
+    const json = JSON.stringify(obj, orderedKeys, space);
+    return json.replace(/"mora_values": \[\s*([0-9]+(?:\s*,\s*[0-9]+)*)?\s*\]/g, (match, values) => {
+        const compactValues = values ? values.split(',').map(value => value.trim()).join(', ') : '';
+        return `"mora_values": [${compactValues}]`;
+    });
 }
  
 async function initMap() {
