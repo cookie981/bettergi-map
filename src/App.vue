@@ -1578,14 +1578,38 @@ const defaultPointExtParams = {
     type: ["unrecognized"],
     handling_mode: "previousDetectedPoint",
     arrival_time: 0
-  }, description: "", monster_tag: ""
+  }, description: "", monster_tag: "", auto_fight: {
+    reward_type: "",
+    mora_values: []
+  }
 };
 
-const pointExtParams = ref(Object.assign({}, defaultPointExtParams));
+const moraRewardValues = [200, 400, 600, 1200, 3000];
+const createDefaultPointExtParams = () => JSON.parse(JSON.stringify(defaultPointExtParams));
+const normalizePointExtParams = (params) => {
+  const safeParams = JSON.parse(JSON.stringify(params || {}));
+  const defaults = createDefaultPointExtParams();
+  return {
+    ...defaults,
+    ...safeParams,
+    misidentification: {
+      ...defaults.misidentification,
+      ...(safeParams.misidentification || {})
+    },
+    auto_fight: {
+      ...defaults.auto_fight,
+      ...(safeParams.auto_fight || {})
+    }
+  };
+};
+
+const pointExtParams = ref(createDefaultPointExtParams());
 const showPointExtConfig = ref(false);
+const pointExtRecordAction = ref("");
 let curPointRecord;
 const editPointExtParams = (record, rowIndex) => {
-  pointExtParams.value = record.point_ext_params || Object.assign({}, JSON.parse(JSON.stringify(defaultPointExtParams)));
+  pointExtParams.value = normalizePointExtParams(record.point_ext_params);
+  pointExtRecordAction.value = record.action || "";
   showPointExtConfig.value = true;
   curPointRecord = record;
 }
@@ -1922,7 +1946,7 @@ function formatNumber(num) {
     <a-form size="mini">
       <a-row :gutter="24">
         <a-col :span="24">
-          <a-form-item label="怪物标签：" size="mini"
+          <a-form-item label="怪物标签：" size="mini" label-col-flex="120px"
                        tooltip="为此点位打上标签，后续可能根据怪物种类决定是否拾取设置等逻辑。">
             <a-select v-model="pointExtParams.monster_tag" allow-clear>
               <a-option value="normal">小怪</a-option>
@@ -1932,6 +1956,26 @@ function formatNumber(num) {
           </a-form-item>
         </a-col>
 
+      </a-row>
+      <a-row :gutter="24" v-if="pointExtRecordAction === 'fight'">
+        <a-col :span="12">
+          <a-form-item label="战斗结束检测：" size="mini" label-col-flex="120px"
+                       tooltip="识别战斗奖励后结束当前战斗。经验模式支持57、58、60、120、180经验值。">
+            <a-select v-model="pointExtParams.auto_fight.reward_type" allow-clear placeholder="不启用">
+              <a-option value="experience">经验值</a-option>
+              <a-option value="mora">摩拉</a-option>
+            </a-select>
+          </a-form-item>
+        </a-col>
+        <a-col :span="12" v-if="pointExtParams.auto_fight.reward_type === 'mora'">
+          <a-form-item label="摩拉数值：" size="mini"
+                       tooltip="留空表示检测全部已支持的摩拉数值。">
+            <a-select v-model="pointExtParams.auto_fight.mora_values" allow-clear multiple
+                      placeholder="全部摩拉数值" style="width: 180px">
+              <a-option v-for="value in moraRewardValues" :key="value" :value="value">{{ value }}</a-option>
+            </a-select>
+          </a-form-item>
+        </a-col>
       </a-row>
       <a-row :gutter="24">
         <a-col :span="24">
